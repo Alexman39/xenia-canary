@@ -291,6 +291,75 @@ void EmulatorWindow::OnEmulatorInitialized() {
         threading::Thread::Create({}, [&] { GamepadHotKeys(); });
     Gamepad_HotKeys_Listener->set_name("Gamepad HotKeys Listener");
   }
+  // Hosted, the Guide button is the console's: it opens the host's Guide.
+  if (hosted) {
+    host_guide_listener_ =
+        threading::Thread::Create({}, [this] { HostGuideListener(); });
+    host_guide_listener_->set_name("Host Guide Listener");
+  }
+}
+
+// Hosted: a Guide press (any controller, or Home in the window) opens the
+// host's Guide, like the console's. The game is paused and hidden, the host
+// draws its Guide over the last frame, and its answer resumes the game
+// ("resume") or leaves it paused for the host to end ("quit").
+void EmulatorWindow::HostGuideListener() {
+  constexpr std::chrono::milliseconds poll_delay(50);
+  auto input_sys = emulator_->input_system();
+  // a press counts once, when the button goes down
+  std::array<bool, XUserMaxUserCount> was_down = {};
+  while (true) {
+    int32_t pressed = host_guide_requested_.exchange(-1);
+    if (input_sys) {
+      auto input_lock = input_sys->lock();
+      for (uint32_t user_index = 0; user_index < XUserMaxUserCount;
+           ++user_index) {
+        X_INPUT_STATE state;
+        bool down = input_sys->GetState(user_index,
+                                        X_INPUT_FLAG::X_INPUT_FLAG_GAMEPAD,
+                                        &state) == X_ERROR_SUCCESS &&
+                    (state.gamepad.buttons & X_INPUT_GAMEPAD_GUIDE);
+        if (down && !was_down[user_index] && pressed < 0) {
+          pressed = int32_t(user_index);
+        }
+        was_down[user_index] = down;
+      }
+    }
+    if (pressed >= 0) {
+      OpenHostGuide(uint32_t(pressed));
+      // the button may still be held when the game comes back
+      was_down.fill(true);
+    }
+    xe::threading::Sleep(poll_delay);
+  }
+}
+
+void EmulatorWindow::OpenHostGuide(uint32_t user_index) {
+  xe::ui::HostIpc* host = xe::ui::HostIpc::Get();
+  // Only over a running game, and not over system UI already up (the
+  // keyboard, say): the console's Guide waits for those too.
+  if (!host || !emulator_->is_title_open() || emulator_->is_paused() ||
+      host->host_ui_active() ||
+      emulator_->kernel_state()->xam_state()->IsUIActive()) {
+    return;
+  }
+  xe::ui::HostIpc::Message request = {{"user_index", int64_t(user_index)}};
+  // the frame the Guide is drawn over, taken before the game stops
+  xe::ui::RawImage frame;
+  auto* presenter = emulator_->graphics_system()->presenter();
+  if (presenter && presenter->CaptureGuestOutput(frame)) {
+    std::string frame_path = host->SaveFrame(frame);
+    if (!frame_path.empty()) {
+      request.emplace("frame", frame_path);
+    }
+  }
+  emulator_->Pause();
+  auto reply = host->Request("guide", request);
+  // On "quit" (or the host gone) the host ends Xenia: staying paused means
+  // the game doesn't run on, or save, meanwhile.
+  if (reply && xe::ui::HostIpc::GetString(*reply, "action") == "resume") {
+    emulator_->Resume();
+  }
 }
 
 void EmulatorWindow::EmulatorWindowListener::OnClosing(ui::UIEvent& e) {
@@ -1046,7 +1115,15 @@ void EmulatorWindow::ApplyDisplayConfigForCvars() {
 }
 
 void EmulatorWindow::OnKeyDown(ui::KeyEvent& e) {
-  if (!emulator_initialized_ || xe::ui::HostIpc::Get()) {
+  if (!emulator_initialized_) {
+    return;
+  }
+  // Hosted: no hotkeys, but Home is the keyboard's Guide button
+  if (xe::ui::HostIpc::Get()) {
+    if (e.virtual_key() == ui::VirtualKey::kHome && !e.prev_state()) {
+      host_guide_requested_ = 0;
+      e.set_handled(true);
+    }
     return;
   }
 

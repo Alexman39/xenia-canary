@@ -60,6 +60,9 @@ class EmulatorWindow {
       uint32_t height);
 
   std::unique_ptr<xe::threading::Thread> Gamepad_HotKeys_Listener;
+  // Hosted: watches for the Guide button (and Home on the keyboard) to open
+  // the host's Guide over the paused game.
+  std::unique_ptr<xe::threading::Thread> host_guide_listener_;
 
   int32_t selected_title_index = -1;
 
@@ -316,6 +319,12 @@ class EmulatorWindow {
 
   bool emulator_initialized_ = false;
   std::atomic<bool> disable_hotkeys_ = false;
+  // Hosted: Home pressed in the window, for the Guide listener to act on
+  // (the request blocks, so not on the UI thread). -1 when none.
+  std::atomic<int32_t> host_guide_requested_ = -1;
+
+  void HostGuideListener();
+  void OpenHostGuide(uint32_t user_index);
 
   std::string base_title_;
   bool initializing_shader_storage_ = false;
