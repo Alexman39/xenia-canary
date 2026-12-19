@@ -182,6 +182,15 @@ bool HostIpc::GetBool(const Message& message, const std::string& key) {
          std::get<bool>(it->second);
 }
 
+int64_t HostIpc::GetInt(const Message& message, const std::string& key,
+                        int64_t fallback) {
+  auto it = message.find(key);
+  if (it == message.end() || !std::holds_alternative<int64_t>(it->second)) {
+    return fallback;
+  }
+  return std::get<int64_t>(it->second);
+}
+
 std::string HostIpc::GetString(const Message& message, const std::string& key) {
   auto it = message.find(key);
   if (it == message.end() || !std::holds_alternative<std::string>(it->second)) {

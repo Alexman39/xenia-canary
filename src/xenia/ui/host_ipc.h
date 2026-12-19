@@ -65,6 +65,9 @@ class HostIpc {
 
   static bool GetBool(const Message& message, const std::string& key);
   static std::string GetString(const Message& message, const std::string& key);
+  // the integer at key, or fallback if missing or not an integer
+  static int64_t GetInt(const Message& message, const std::string& key,
+                        int64_t fallback);
 
  private:
   explicit HostIpc(int socket);

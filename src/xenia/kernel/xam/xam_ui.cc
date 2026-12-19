@@ -329,6 +329,20 @@ void KeyboardInputDialog::OnDraw(ImGuiIO& io) {
   }
 }
 
+// Hosted (xbox-dash): the game hides while the host draws system UI, so the
+// host gets its last frame to draw over, like the console's overlays.
+static void AttachHostFrame(xe::ui::HostIpc* host,
+                            xe::ui::HostIpc::Message& request) {
+  xe::ui::RawImage frame;
+  auto* presenter = kernel_state()->emulator()->graphics_system()->presenter();
+  if (presenter && presenter->CaptureGuestOutput(frame)) {
+    std::string frame_path = host->SaveFrame(frame);
+    if (!frame_path.empty()) {
+      request.emplace("frame", frame_path);
+    }
+  }
+}
+
 static dword_result_t XamShowMessageBoxUi(
     dword_t user_index, lpu16string_t title_ptr, lpu16string_t text_ptr,
     dword_t button_count, lpdword_t button_ptrs, dword_t active_button,
@@ -361,6 +375,48 @@ static dword_result_t XamShowMessageBoxUi(
     };
 
     result = xeXamDispatchHeadless(run, overlapped);
+  } else if (xe::ui::HostIpc* host = xe::ui::HostIpc::Get()) {
+    // The host draws the message box. Profiles here have no passcodes, so
+    // a passcode check passes.
+    if (flags & XMBox_PASSCODEMODE || flags & XMBox_VERIFYPASSCODEMODE) {
+      return xeXamDispatchHeadless([]() { return X_ERROR_SUCCESS; },
+                                   overlapped);
+    }
+    if (kernel_state()->xam_state()->IsUIActive()) {
+      return X_ERROR_ACCESS_DENIED;
+    }
+    kernel_state()->xam_state()->is_xam_dialog_present_.store(true);
+    xe::ui::HostIpc::Message request = {
+        {"user_index", int64_t(user_index)},
+        {"title", title},
+        {"text", text},
+        // 0 none, 1 error, 2 warning, 3 alert
+        {"icon", int64_t(flags & 0xF)},
+        {"active_button", int64_t(active_button)},
+        {"button_count", int64_t(buttons.size())},
+    };
+    for (size_t i = 0; i < buttons.size(); ++i) {
+      request.emplace(fmt::format("button{}", i), buttons[i]);
+    }
+    AttachHostFrame(host, request);
+    uint32_t button_count = uint32_t(buttons.size());
+    auto run = [host, request, result_ptr, button_count](
+                   uint32_t& extended_error, uint32_t& length) -> X_RESULT {
+      auto reply = host->Request("message_box", request);
+      kernel_state()->xam_state()->is_xam_dialog_present_.store(false);
+      length = 0;
+      int64_t button =
+          reply ? xe::ui::HostIpc::GetInt(*reply, "button", -1) : -1;
+      // B (or the host gone) cancels, as on the console
+      if (button < 0 || button >= int64_t(button_count)) {
+        extended_error = X_ERROR_CANCELLED;
+        return X_ERROR_SUCCESS;
+      }
+      result_ptr->ButtonPressed = uint32_t(button);
+      extended_error = X_ERROR_SUCCESS;
+      return X_ERROR_SUCCESS;
+    };
+    result = xeXamDispatchHeadlessEx(run, overlapped);
   } else {
     switch (flags & 0xF) {
       case XMBox_NOICON: {
@@ -528,17 +584,7 @@ dword_result_t XamShowKeyboardUI_entry(
         // The buffer holds the terminating null too.
         {"max_length", int64_t(buffer_length ? buffer_length - 1 : 0)},
     };
-    // The game hides while the host draws the keyboard: give it the last
-    // frame to draw it over, like the console's overlay over the game.
-    xe::ui::RawImage frame;
-    auto* presenter =
-        kernel_state()->emulator()->graphics_system()->presenter();
-    if (presenter && presenter->CaptureGuestOutput(frame)) {
-      std::string frame_path = host->SaveFrame(frame);
-      if (!frame_path.empty()) {
-        request.emplace("frame", frame_path);
-      }
-    }
+    AttachHostFrame(host, request);
     auto run = [host, request, buffer, buffer_length](
                    uint32_t& extended_error, uint32_t& length) -> X_RESULT {
       auto reply = host->Request("keyboard", request);
@@ -622,6 +668,40 @@ dword_result_t XamShowDeviceSelectorUI_entry(
 
           const DummyDeviceInfo* device_info = devices.front();
           *device_id_ptr = static_cast<uint32_t>(device_info->device_id);
+          return X_ERROR_SUCCESS;
+        },
+        overlapped);
+  }
+
+  if (xe::ui::HostIpc* host = xe::ui::HostIpc::Get()) {
+    // The host draws the storage device picker.
+    if (kernel_state()->xam_state()->IsUIActive()) {
+      return X_ERROR_ACCESS_DENIED;
+    }
+    kernel_state()->xam_state()->is_xam_dialog_present_.store(true);
+    xe::ui::HostIpc::Message request = {
+        {"user_index", int64_t(user_index)},
+        {"device_count", int64_t(devices.size())},
+    };
+    for (size_t i = 0; i < devices.size(); ++i) {
+      request.emplace(fmt::format("device{}", i),
+                      xe::to_utf8(devices[i]->name));
+      request.emplace(fmt::format("device{}_free", i),
+                      int64_t(devices[i]->free_bytes));
+      request.emplace(fmt::format("device{}_total", i),
+                      int64_t(devices[i]->total_bytes));
+    }
+    AttachHostFrame(host, request);
+    return xeXamDispatchHeadless(
+        [host, request, device_id_ptr, devices]() -> X_RESULT {
+          auto reply = host->Request("device_selector", request);
+          kernel_state()->xam_state()->is_xam_dialog_present_.store(false);
+          int64_t index =
+              reply ? xe::ui::HostIpc::GetInt(*reply, "device", -1) : -1;
+          if (index < 0 || index >= int64_t(devices.size())) {
+            return X_ERROR_CANCELLED;
+          }
+          *device_id_ptr = static_cast<uint32_t>(devices[index]->device_id);
           return X_ERROR_SUCCESS;
         },
         overlapped);
@@ -1064,6 +1144,35 @@ X_RESULT xeXamShowSigninUI(uint32_t user_index, uint32_t users_needed,
       }
 
       kernel_state()->xam_state()->profile_manager()->LoginMultiple(xuids);
+    });
+  }
+
+  if (xe::ui::HostIpc* host = xe::ui::HostIpc::Get()) {
+    // The host draws the sign-in ("Who's playing?") and answers with the
+    // profile picked, which signs in to the first free slot (or the one
+    // asked for). Games wait for the sign-in notification either way.
+    if (kernel_state()->xam_state()->IsUIActive()) {
+      return X_ERROR_ACCESS_DENIED;
+    }
+    kernel_state()->xam_state()->is_xam_dialog_present_.store(true);
+    xe::ui::HostIpc::Message request = {
+        {"user_index", int64_t(user_index)},
+        {"users_needed", int64_t(users_needed)},
+        {"flags", int64_t(flags)},
+    };
+    AttachHostFrame(host, request);
+    return xeXamDispatchHeadlessAsync([host, request, user_index]() {
+      auto reply = host->Request("signin", request);
+      kernel_state()->xam_state()->is_xam_dialog_present_.store(false);
+      std::string xuid_hex = reply ? xe::ui::HostIpc::GetString(*reply, "xuid")
+                                   : std::string();
+      uint64_t xuid = xuid_hex.empty()
+                          ? 0
+                          : string_util::from_string<uint64_t>(xuid_hex, true);
+      auto* profiles = kernel_state()->xam_state()->profile_manager();
+      if (xuid && profiles->GetAccount(xuid)) {
+        profiles->Login(xuid, uint8_t(user_index));
+      }
     });
   }
 
