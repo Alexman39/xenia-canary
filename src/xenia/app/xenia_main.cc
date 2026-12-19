@@ -11,6 +11,7 @@
 #include <cstdlib>
 #include <functional>
 #include <memory>
+#include <set>
 #include <string>
 #include <thread>
 
@@ -26,7 +27,10 @@
 #include "xenia/config.h"
 #include "xenia/debug/ui/debug_window.h"
 #include "xenia/emulator.h"
+#include "xenia/kernel/kernel_state.h"
+#include "xenia/kernel/xam/profile_manager.h"
 #include "xenia/kernel/xam/xam_module.h"
+#include "xenia/kernel/xam/xam_state.h"
 #include "xenia/ui/file_picker.h"
 #include "xenia/ui/host_ipc.h"
 #include "xenia/ui/window.h"
@@ -116,6 +120,12 @@ DEFINE_bool(mount_memory_unit, false, "Enable memory unit (MU) mount",
             "Storage");
 
 DECLARE_bool(force_mount_devkit);
+
+DEFINE_transient_string(
+    create_profile, "",
+    "Hosted (--host_ipc): create a profile with this gamertag, tell the host "
+    "its XUID, and quit, running no title.",
+    "General");
 
 DEFINE_transient_path(target, "",
                       "Specifies the target .xex or .iso to execute.",
@@ -746,6 +756,44 @@ void EmulatorApp::EmulatorThread() {
   // Enable emulator input now that the emulator is properly loaded.
   app_context().CallInUIThread(
       [this]() { emulator_window_->OnEmulatorInitialized(); });
+
+  // Hosted profile creation: Xenia writes its own profile formats, so the
+  // host (xbox-dash) creates profiles through it. Answers with a
+  // "profile_created" event ({xuid}, or {error}) and quits.
+  if (!cvars::create_profile.empty()) {
+    xe::ui::HostIpc* host = xe::ui::HostIpc::Get();
+    auto* profiles = emulator_->kernel_state()->xam_state()->profile_manager();
+    const std::string gamertag = cvars::create_profile;
+    std::set<uint64_t> before;
+    for (const auto& [xuid, account] : *profiles->GetAccounts()) {
+      before.insert(xuid);
+    }
+    std::string error;
+    uint64_t created = 0;
+    if (!kernel::xam::ProfileManager::IsGamertagValid(gamertag)) {
+      error = "That gamertag can't be used.";
+    } else if (!profiles->CreateProfile(gamertag, false, false)) {
+      error = "The profile couldn't be created.";
+    } else {
+      for (const auto& [xuid, account] : *profiles->GetAccounts()) {
+        if (!before.count(xuid)) {
+          created = xuid;
+        }
+      }
+    }
+    if (host) {
+      if (created) {
+        host->Send("profile_created", {{"xuid", fmt::format("{:016X}", created)},
+                                       {"gamertag", gamertag}});
+      } else {
+        host->Send("profile_created",
+                   {{"error", error.empty() ? "The profile couldn't be created."
+                                            : error}});
+      }
+    }
+    app_context().CallInUIThread([this]() { app_context().QuitFromUIThread(); });
+    return;
+  }
 
   // Grab path from the flag or unnamed argument.
   std::filesystem::path path;
