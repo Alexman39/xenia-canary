@@ -62,6 +62,10 @@ class HostIpc {
   // Called (from the thread that changed it) when host UI becomes active or
   // inactive. The embedded window hides itself meanwhile.
   void SetHostUIListener(std::function<void(bool active)> listener);
+  // Called (from the reader thread) for a command from the host: a message
+  // with a type and no reply_to, other than ui_shown. {"type":"guide"} asks
+  // for the Guide, as the Guide button would.
+  void SetCommandListener(std::function<void(const std::string& type)> listener);
 
   static bool GetBool(const Message& message, const std::string& key);
   static std::string GetString(const Message& message, const std::string& key);
@@ -91,6 +95,7 @@ class HostIpc {
   uint64_t next_frame_ = 1;
   std::map<uint64_t, std::optional<Message>> pending_;
   std::function<void(bool active)> host_ui_listener_;
+  std::function<void(const std::string& type)> command_listener_;
 };
 
 }  // namespace ui

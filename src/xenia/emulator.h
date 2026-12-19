@@ -375,6 +375,9 @@ class Emulator {
   std::unique_ptr<kernel::util::GameInfoDatabase> game_info_database_;
 
   bool paused_;
+  // the threads Pause suspended, for Resume to resume: is_running() means
+  // alive, not unsuspended, so it can't tell them apart
+  std::vector<kernel::object_ref<kernel::XThread>> paused_threads_;
   bool restoring_;
   threading::Fence restore_fence_;  // Fired on restore finish.
 };

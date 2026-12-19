@@ -165,6 +165,12 @@ void HostIpc::SetHostUIListener(std::function<void(bool active)> listener) {
   host_ui_listener_ = std::move(listener);
 }
 
+void HostIpc::SetCommandListener(
+    std::function<void(const std::string& type)> listener) {
+  std::lock_guard lock(mutex_);
+  command_listener_ = std::move(listener);
+}
+
 void HostIpc::SetHostUIActive(bool active) {
   std::function<void(bool)> listener;
   {
@@ -298,6 +304,15 @@ void HostIpc::OnLine(std::string_view line) {
       }
       if (hide) {
         SetHostUIActive(true);
+      }
+    } else if (type != document.MemberEnd() && type->value.IsString()) {
+      std::function<void(const std::string&)> listener;
+      {
+        std::lock_guard lock(mutex_);
+        listener = command_listener_;
+      }
+      if (listener) {
+        listener(type->value.GetString());
       }
     }
     return;

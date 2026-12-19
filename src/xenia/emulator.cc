@@ -1195,6 +1195,7 @@ void Emulator::Pause() {
 
     if (thread->is_running()) {
       thread->thread()->Suspend(nullptr);
+      paused_threads_.push_back(thread);
     }
   }
 
@@ -1211,19 +1212,14 @@ void Emulator::Resume() {
   graphics_system_->Resume();
   audio_system_->Resume();
 
-  auto threads =
-      kernel_state()->object_table()->GetObjectsByType<kernel::XThread>(
-          kernel::XObject::Type::Thread);
-  for (auto thread : threads) {
-    if (!thread->can_debugger_suspend()) {
-      // Don't pause host threads.
-      continue;
-    }
-
-    if (!thread->is_running()) {
+  // Resume what Pause suspended. (This resumed the threads that weren't
+  // running, which is none of them, so the game stayed frozen.)
+  for (auto& thread : paused_threads_) {
+    if (thread->is_running()) {
       thread->thread()->Resume(nullptr);
     }
   }
+  paused_threads_.clear();
 }
 
 bool Emulator::SaveToFile(const std::filesystem::path& path) {

@@ -409,6 +409,9 @@ void XmaDecoder::Pause() {
   }
   paused_ = true;
 
+  // The worker sleeps until there's decoding to do: wake it to see the pause
+  // (without this, pausing with no XMA work under way waited forever).
+  work_event_->Set();
   pause_fence_.Wait();
 }
 

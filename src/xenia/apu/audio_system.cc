@@ -59,6 +59,18 @@ AudioSystem::AudioSystem(cpu::Processor* processor)
 
   resume_event_ = xe::threading::Event::CreateAutoResetEvent(false);
   assert_not_null(resume_event_);
+  pause_reached_event_ = xe::threading::Event::CreateAutoResetEvent(false);
+  assert_not_null(pause_reached_event_);
+}
+
+// The worker, at a point where it's safe to stop: wait out the pause. A
+// Resume that came while the worker was elsewhere leaves resume_event_ set,
+// hence the loop.
+void AudioSystem::PauseReached() {
+  pause_reached_event_->Set();
+  while (paused_) {
+    xe::threading::Wait(resume_event_.get(), false);
+  }
 }
 
 AudioSystem::~AudioSystem() {
@@ -141,8 +153,7 @@ void AudioSystem::WorkerThreadMain() {
     if (client_index == kMaximumClientCount) {
       xe::threading::Wait(pending_work_event_.get(), true);
       if (paused_) {
-        pause_fence_.Signal();
-        xe::threading::Wait(resume_event_.get(), false);
+        PauseReached();
       }
       continue;
     }
@@ -157,8 +168,7 @@ void AudioSystem::WorkerThreadMain() {
           xe::threading::Wait(pending_work_event_.get(), true, timeout);
       if (result == xe::threading::WaitResult::kSuccess) {
         if (paused_) {
-          pause_fence_.Signal();
-          xe::threading::Wait(resume_event_.get(), false);
+          PauseReached();
         }
         continue;
       }
@@ -411,8 +421,14 @@ void AudioSystem::Pause() {
   }
   paused_ = true;
 
+  // The worker may be inside a guest audio callback, which can block for as
+  // long as the game likes (Minecraft's does): waiting for it without a limit
+  // hung the pause. If it doesn't come, it's a guest-suspendable thread, so
+  // the emulator suspends it with the guest threads.
+  pause_reached_event_->Reset();
   pending_work_event_->Set();
-  pause_fence_.Wait();
+  xe::threading::Wait(pause_reached_event_.get(), false,
+                      std::chrono::milliseconds(250));
 
   xma_decoder_->Pause();
 }

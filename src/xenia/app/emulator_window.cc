@@ -296,6 +296,13 @@ void EmulatorWindow::OnEmulatorInitialized() {
     host_guide_listener_ =
         threading::Thread::Create({}, [this] { HostGuideListener(); });
     host_guide_listener_->set_name("Host Guide Listener");
+    if (auto* host = xe::ui::HostIpc::Get()) {
+      host->SetCommandListener([this](const std::string& type) {
+        if (type == "guide") {
+          host_guide_requested_ = 0;
+        }
+      });
+    }
   }
 }
 
