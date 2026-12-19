@@ -334,8 +334,10 @@ void EmulatorWindow::HostGuideListener() {
     }
     if (pressed >= 0) {
       OpenHostGuide(uint32_t(pressed));
-      // the button may still be held when the game comes back
+      // the button may still be held when the game comes back, and requests
+      // made while the Guide was up are for the Guide that was up
       was_down.fill(true);
+      host_guide_requested_ = -1;
     }
     xe::threading::Sleep(poll_delay);
   }

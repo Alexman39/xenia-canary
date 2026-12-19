@@ -60,6 +60,19 @@ namespace xam {
 //
 // We deliberately delay the XN_SYS_UI = false notification to give games time
 // to create a listener (if they're insane enough do this).
+// Hosted, a dialog is never drawn (see ImGuiDialog::AskHost): the host
+// answers for it, if it can, and it closes as if the player had closed it.
+// Blocks; deletes the dialog.
+static void FinishHostedDialog(xe::ui::ImGuiDialog* dialog,
+                               xe::ui::WindowedAppContext& app_context) {
+  dialog->AskHost();
+  if (!app_context.CallInUIThreadSynchronous(
+          [dialog]() { dialog->FinishHosted(); })) {
+    delete dialog;
+  }
+  kernel_state()->xam_state()->is_xam_dialog_present_.store(false);
+}
+
 template <typename T>
 X_RESULT xeXamDispatchDialog(T* dialog,
                              std::function<X_RESULT(T*)> close_callback,
@@ -72,9 +85,13 @@ X_RESULT xeXamDispatchDialog(T* dialog,
     dialog->set_close_callback([&dialog, &result, &close_callback]() {
       result = close_callback(dialog);
     });
-    xe::threading::Fence fence;
     xe::ui::WindowedAppContext& app_context =
         kernel_state()->emulator()->display_window()->app_context();
+    if (xe::ui::HostIpc::Get()) {
+      FinishHostedDialog(dialog, app_context);
+      return result;
+    }
+    xe::threading::Fence fence;
     if (app_context.CallInUIThreadSynchronous(
             [&dialog, &fence]() { dialog->Then(&fence); })) {
       fence.Wait();
@@ -118,6 +135,10 @@ X_RESULT xeXamDispatchDialogEx(
         [&dialog, &result, &extended_error, &length, &close_callback]() {
           result = close_callback(dialog, extended_error, length);
         });
+    if (xe::ui::HostIpc::Get()) {
+      FinishHostedDialog(dialog, display_window->app_context());
+      return result;
+    }
     xe::threading::Fence fence;
     if (display_window->app_context().CallInUIThreadSynchronous(
             [&dialog, &fence]() { dialog->Then(&fence); })) {
@@ -216,6 +237,12 @@ X_RESULT xeXamDispatchDialogAsync(T* dialog,
     std::thread thread(run);
     thread.detach();
   });
+  if (xe::ui::HostIpc::Get()) {
+    std::thread([dialog]() {
+      FinishHostedDialog(
+          dialog, kernel_state()->emulator()->display_window()->app_context());
+    }).detach();
+  }
 
   return X_ERROR_SUCCESS;
 }
@@ -340,6 +367,30 @@ static void AttachHostFrame(xe::ui::HostIpc* host,
     if (!frame_path.empty()) {
       request.emplace("frame", frame_path);
     }
+  }
+}
+
+void MessageBoxDialog::AskHost() {
+  xe::ui::HostIpc* host = xe::ui::HostIpc::Get();
+  if (!host) {
+    return;
+  }
+  xe::ui::HostIpc::Message request = {
+      {"user_index", int64_t(0)},
+      {"title", title_},
+      {"text", description_},
+      {"icon", int64_t(0)},
+      {"active_button", int64_t(default_button_)},
+      {"button_count", int64_t(buttons_.size())},
+  };
+  for (size_t i = 0; i < buttons_.size(); ++i) {
+    request.emplace(fmt::format("button{}", i), buttons_[i]);
+  }
+  AttachHostFrame(host, request);
+  auto reply = host->Request("message_box", request);
+  int64_t button = reply ? xe::ui::HostIpc::GetInt(*reply, "button", -1) : -1;
+  if (button >= 0 && button < int64_t(buttons_.size())) {
+    chosen_button_ = uint32_t(button);
   }
 }
 
@@ -658,7 +709,18 @@ dword_result_t XamShowDeviceSelectorUI_entry(
 
   std::vector<const DummyDeviceInfo*> devices = ListStorageDevices();
 
-  if (cvars::headless || !cvars::storage_selection_dialog) {
+  // Hosted, the console's rule decides, not storage_selection_dialog: with
+  // one device it's picked without asking, unless the game forces the picker
+  // (XCONTENTFLAG_FORCE_SHOW_UI, as "Change Storage Device" does).
+  constexpr uint32_t kContentFlagForceShowUI = 0x00000200;
+  const bool hosted = xe::ui::HostIpc::Get() != nullptr;
+  XELOGI("XamShowDeviceSelectorUI: content_flags {:08X}, {} device(s)",
+         uint32_t(content_flags), devices.size());
+  const bool ask = hosted ? devices.size() > 1 ||
+                                (content_flags & kContentFlagForceShowUI) != 0
+                          : cvars::storage_selection_dialog;
+
+  if (cvars::headless || !ask) {
     // Default to the first storage device (HDD) if headless.
     return xeXamDispatchHeadless(
         [device_id_ptr, devices]() -> X_RESULT {
@@ -686,6 +748,8 @@ dword_result_t XamShowDeviceSelectorUI_entry(
     for (size_t i = 0; i < devices.size(); ++i) {
       request.emplace(fmt::format("device{}", i),
                       xe::to_utf8(devices[i]->name));
+      request.emplace(fmt::format("device{}_type", i),
+                      int64_t(devices[i]->device_type));
       request.emplace(fmt::format("device{}_free", i),
                       int64_t(devices[i]->free_bytes));
       request.emplace(fmt::format("device{}_total", i),
@@ -1279,6 +1343,30 @@ dword_result_t XamShowAchievementsUI_entry(dword_t user_index,
 
   if (!info) {
     return X_ERROR_NO_SUCH_USER;
+  }
+
+  if (xe::ui::HostIpc* host = xe::ui::HostIpc::Get()) {
+    // The host shows the title's achievements (it reads them from the
+    // profile itself), over the game, until the player backs out.
+    if (kernel_state()->xam_state()->IsUIActive()) {
+      return X_ERROR_ACCESS_DENIED;
+    }
+    kernel_state()->xam_state()->is_xam_dialog_present_.store(true);
+    xe::ui::HostIpc::Message request = {
+        {"user_index", int64_t(user_index)},
+        {"xuid", fmt::format("{:016X}", user->xuid())},
+        {"title_id", fmt::format("{:08X}", proper_title_id)},
+    };
+    AttachHostFrame(host, request);
+    // as an async dialog: the game goes on asking, the UI thread stays free
+    kernel_state()->BroadcastNotification(kXNotificationSystemUI, true);
+    std::thread([host, request]() {
+      host->Request("achievements", request);
+      kernel_state()->xam_state()->is_xam_dialog_present_.store(false);
+      xe::threading::Sleep(kUIDelayMillis);
+      kernel_state()->BroadcastNotification(kXNotificationSystemUI, false);
+    }).detach();
+    return X_ERROR_SUCCESS;
   }
 
   xe::ui::ImGuiDrawer* imgui_drawer =

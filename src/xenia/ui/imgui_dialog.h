@@ -36,6 +36,16 @@ class ImGuiDialog {
 
   bool IsClosing() const { return has_close_pending_; }
 
+  // Hosted (see HostIpc), dialogs are never drawn: the host stands in for
+  // them. AskHost (on a thread that may block) has the host answer, if the
+  // dialog has a host equivalent, then FinishHosted (on the UI thread) closes
+  // it as if the player had, and deletes it.
+  virtual void AskHost() {}
+  void FinishHosted() {
+    Close();
+    Draw();
+  }
+
  protected:
   ImGuiDialog(ImGuiDrawer* imgui_drawer);
 

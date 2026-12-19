@@ -14,6 +14,7 @@
 #include "xenia/kernel/util/shim_utils.h"
 #include "xenia/kernel/xam/achievement_backends/gpd_achievement_backend.h"
 #include "xenia/kernel/xam/xdbf/gpd_info.h"
+#include "xenia/ui/host_ipc.h"
 #include "xenia/ui/imgui_guest_notification.h"
 
 DEFINE_bool(show_achievement_notification, false,
@@ -71,7 +72,8 @@ void AchievementManager::EarnAchievement(const uint64_t xuid,
   default_achievements_backend_->EarnAchievement(xuid, title_id,
                                                  achievement_id);
 
-  if (!cvars::show_achievement_notification) {
+  // Hosted (xbox-dash), the toast always shows, as on the console.
+  if (!cvars::show_achievement_notification && !xe::ui::HostIpc::Get()) {
     return;
   }
 

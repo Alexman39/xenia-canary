@@ -93,6 +93,11 @@ ImGuiDrawer::~ImGuiDrawer() {
 
 void ImGuiDrawer::AddDialog(ImGuiDialog* dialog) {
   assert_not_null(dialog);
+  // Hosted, nothing of Xenia's is ever drawn: the host shows system UI (see
+  // ImGuiDialog::AskHost).
+  if (HostIpc::Get()) {
+    return;
+  }
   // Check if already added.
   if (std::ranges::find(std::as_const(dialogs_), dialog) != dialogs_.cend()) {
     return;

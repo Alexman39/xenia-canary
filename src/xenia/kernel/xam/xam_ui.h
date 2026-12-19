@@ -59,6 +59,8 @@ class MessageBoxDialog : public XamDialog {
   uint32_t chosen_button() const { return chosen_button_; }
 
   void OnDraw(ImGuiIO& io) override;
+  // Hosted: the host's message box, with this one's text and buttons.
+  void AskHost() override;
   virtual ~MessageBoxDialog() {}
 
  private:
