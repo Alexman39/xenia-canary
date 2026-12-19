@@ -129,8 +129,11 @@ void ImGuiDrawer::RemoveDialog(ImGuiDialog* dialog) {
 
 void ImGuiDrawer::AddNotification(ImGuiNotification* dialog) {
   assert_not_null(dialog);
-  // Hosted, the host shows notifications its own way, and Xenia none: pass it
-  // on, and delete it once its constructor (which calls this) has returned.
+  // Hosted, every notification goes to the host. The game's own (achievement
+  // unlocked, ...) are still drawn here, 360-style (see
+  // imgui_guest_notification.cc), as nothing can be drawn over the running
+  // game from outside; Xenia's own are deleted once their constructor (which
+  // calls this) has returned.
   if (HostIpc* host = HostIpc::Get()) {
     host->Send(
         "notification",
@@ -140,8 +143,10 @@ void ImGuiDrawer::AddNotification(ImGuiNotification* dialog) {
          {"title", std::string(dialog->GetTitle())},
          {"description", std::string(dialog->GetDescription())},
          {"user_index", int64_t(dialog->GetUserIndex())}});
-    window_->app_context().CallInUIThread([dialog]() { delete dialog; });
-    return;
+    if (dialog->GetNotificationType() != NotificationType::Guest) {
+      window_->app_context().CallInUIThread([dialog]() { delete dialog; });
+      return;
+    }
   }
   // Check if already added.
   if (std::ranges::find(std::as_const(notifications_), dialog) !=

@@ -11,6 +11,7 @@
 
 #include "xenia/base/logging.h"
 #include "xenia/base/platform.h"
+#include "xenia/ui/host_ipc.h"
 #include "xenia/ui/imgui_guest_notification.h"
 #include "xenia/ui/imgui_notification.h"
 
@@ -25,6 +26,24 @@ DEFINE_string(notification_sound_path, "",
 
 namespace xe {
 namespace ui {
+
+// The toast's look: Xenia's own, or hosted (xbox-dash), the dashboard's: a
+// dark pill with a green edge. Pushes one style var and three colors.
+static void PushToastStyle(float window_scale, float rounding,
+                           const ImVec4& background, const ImVec4& border) {
+  if (HostIpc::Get()) {
+    const ImVec4 hosted_background(0.10f, 0.10f, 0.10f, 0.93f);
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowRounding, 40.0f * window_scale);
+    ImGui::PushStyleColor(ImGuiCol_WindowBg, hosted_background);
+    ImGui::PushStyleColor(ImGuiCol_Separator, hosted_background);
+    ImGui::PushStyleColor(ImGuiCol_Border, ImVec4(0.42f, 0.74f, 0.13f, 1.0f));
+    return;
+  }
+  ImGui::PushStyleVar(ImGuiStyleVar_WindowRounding, rounding * window_scale);
+  ImGui::PushStyleColor(ImGuiCol_WindowBg, background);
+  ImGui::PushStyleColor(ImGuiCol_Separator, background);
+  ImGui::PushStyleColor(ImGuiCol_Border, border);
+}
 
 ImGuiGuestNotification::ImGuiGuestNotification(ui::ImGuiDrawer* imgui_drawer,
                                                std::string& title,
@@ -146,13 +165,9 @@ void AchievementNotificationWindow::OnDraw(ImGuiIO& io) {
   ImGui::SetNextWindowPos(notification_position);
 
   // Set new window style before drawing window
-  ImGui::PushStyleVar(ImGuiStyleVar_WindowRounding,
-                      default_notification_rounding * window_scale);
-  ImGui::PushStyleColor(ImGuiCol_WindowBg,
-                        default_notification_background_color);
-  ImGui::PushStyleColor(ImGuiCol_Separator,
-                        default_notification_background_color);
-  ImGui::PushStyleColor(ImGuiCol_Border, default_notification_border_color);
+  PushToastStyle(window_scale, default_notification_rounding,
+                 default_notification_background_color,
+                 default_notification_border_color);
 
   ImGui::Begin("Notification Window", NULL, NOTIFY_TOAST_FLAGS);
   {
@@ -220,13 +235,9 @@ void XNotifyWindow::OnDraw(ImGuiIO& io) {
   ImGui::SetNextWindowPos(notification_position);
 
   // Set new window style before drawing window
-  ImGui::PushStyleVar(ImGuiStyleVar_WindowRounding,
-                      default_notification_rounding * window_scale);
-  ImGui::PushStyleColor(ImGuiCol_WindowBg,
-                        default_notification_background_color);
-  ImGui::PushStyleColor(ImGuiCol_Separator,
-                        default_notification_background_color);
-  ImGui::PushStyleColor(ImGuiCol_Border, default_notification_border_color);
+  PushToastStyle(window_scale, default_notification_rounding,
+                 default_notification_background_color,
+                 default_notification_border_color);
 
   ImGui::Begin("Notification Window", NULL, NOTIFY_TOAST_FLAGS);
   {
