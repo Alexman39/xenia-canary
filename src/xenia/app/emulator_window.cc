@@ -9,6 +9,8 @@
 
 #include "xenia/app/emulator_window.h"
 
+#include <bitset>
+#include <optional>
 #include <set>
 
 #include "third_party/imgui/imgui.h"
@@ -317,8 +319,16 @@ void EmulatorWindow::HostGuideListener() {
   auto input_sys = emulator_->input_system();
   // a press counts once, when the button goes down
   std::array<bool, XUserMaxUserCount> was_down = {};
+  // Controllers coming and going while a game runs, as the console sees
+  // them: a new one nobody's on is asked who's playing (as its Guide
+  // does), and a signed-in player's lost one pauses the game until it's
+  // back. Those already there when the game starts don't count.
+  std::bitset<XUserMaxUserCount> known_slots;
+  std::optional<std::chrono::steady_clock::time_point> running_since;
   while (true) {
     int32_t pressed = host_guide_requested_.exchange(-1);
+    int32_t joined = -1;
+    int32_t lost = -1;
     if (input_sys) {
       auto input_lock = input_sys->lock();
       for (uint32_t user_index = 0; user_index < XUserMaxUserCount;
@@ -333,6 +343,33 @@ void EmulatorWindow::HostGuideListener() {
         }
         was_down[user_index] = down;
       }
+      // (GetState above keeps the connected slots current)
+      const auto slots = input_sys->GetConnectedSlots();
+      const auto now = std::chrono::steady_clock::now();
+      if (!emulator_->is_title_open()) {
+        running_since.reset();
+      } else if (!running_since) {
+        running_since = now;
+      } else if (!emulator_->is_paused() &&
+                 now - *running_since > std::chrono::seconds(3)) {
+        auto* xam_state = emulator_->kernel_state()->xam_state();
+        for (uint32_t i = 0; i < XUserMaxUserCount; ++i) {
+          const bool has_profile = xam_state->GetUserProfile(i) != nullptr;
+          if (slots.test(i) && !known_slots.test(i) && !has_profile) {
+            joined = int32_t(i);
+          } else if (!slots.test(i) && known_slots.test(i) && has_profile) {
+            lost = int32_t(i);
+          }
+        }
+      }
+      known_slots = slots;
+    }
+    if (lost >= 0 && pressed < 0) {
+      OpenHostControllerLost(uint32_t(lost));
+      was_down.fill(true);
+      host_guide_requested_ = -1;
+    } else if (joined >= 0 && pressed < 0) {
+      pressed = joined;
     }
     if (pressed >= 0) {
       OpenHostGuide(uint32_t(pressed));
@@ -384,6 +421,37 @@ void EmulatorWindow::OpenHostGuide(uint32_t user_index) {
   // the game doesn't run on, or save, meanwhile.
   if (reply && xe::ui::HostIpc::GetString(*reply, "action") == "resume") {
     HostGuideSignin(*reply, user_index);
+    emulator_->Resume();
+  }
+}
+
+// A signed-in player's controller went away mid-game: paused, with the
+// host's "reconnect your controller" over the frozen frame, until the host
+// answers (the controller is back, or the player carries on without it).
+void EmulatorWindow::OpenHostControllerLost(uint32_t user_index) {
+  xe::ui::HostIpc* host = xe::ui::HostIpc::Get();
+  if (!host || !emulator_->is_title_open() || emulator_->is_paused() ||
+      host->host_ui_active() ||
+      emulator_->kernel_state()->xam_state()->IsUIActive()) {
+    return;
+  }
+  auto* profile =
+      emulator_->kernel_state()->xam_state()->GetUserProfile(user_index);
+  xe::ui::HostIpc::Message request = {
+      {"user_index", int64_t(user_index)},
+      {"gamertag", profile ? profile->name() : std::string()}};
+  xe::ui::RawImage frame;
+  auto* presenter = emulator_->graphics_system()->presenter();
+  if (presenter && presenter->CaptureGuestOutput(frame)) {
+    std::string frame_path = host->SaveFrame(frame);
+    if (!frame_path.empty()) {
+      request.emplace("frame", frame_path);
+    }
+  }
+  emulator_->Pause();
+  auto reply = host->Request("controller_lost", request);
+  // no reply: the host is gone, and ends Xenia
+  if (reply) {
     emulator_->Resume();
   }
 }

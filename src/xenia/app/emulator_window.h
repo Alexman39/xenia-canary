@@ -326,6 +326,7 @@ class EmulatorWindow {
 
   void HostGuideListener();
   void OpenHostGuide(uint32_t user_index);
+  void OpenHostControllerLost(uint32_t user_index);
   void HostGuideSignin(const xe::ui::HostIpc::Message& reply,
                        uint32_t user_index);
 
