@@ -120,6 +120,7 @@ DEFINE_bool(mount_memory_unit, false, "Enable memory unit (MU) mount",
             "Storage");
 
 DECLARE_bool(force_mount_devkit);
+DECLARE_bool(title_info);
 
 DEFINE_transient_string(
     create_profile, "",
@@ -807,6 +808,12 @@ void EmulatorApp::EmulatorThread() {
 
     result = app_context().CallInUIThread(
         [this, abs_path]() { return emulator_window_->RunTitle(abs_path); });
+    // Hosted title info: the host has its answer (or the launch's error).
+    if (cvars::title_info) {
+      app_context().CallInUIThread(
+          [this]() { app_context().QuitFromUIThread(); });
+      return;
+    }
     if (XFAILED(result)) {
       xe::FatalError(fmt::format("Failed to launch target: {:08X}", result));
       app_context().RequestDeferredQuit();

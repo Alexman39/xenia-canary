@@ -88,6 +88,12 @@ DEFINE_bool(allow_game_relative_writes, false,
 
 DECLARE_bool(allow_plugins);
 
+DEFINE_transient_bool(
+    title_info, false,
+    "Hosted (--host_ipc): open the title, tell the host its ID, name and "
+    "icon, and quit, running nothing of it.",
+    "General");
+
 DEFINE_int32(priority_class, 0,
              "Forces Xenia to use different process priority than default one. "
              "It might affect performance and cause unexpected bugs. Possible "
@@ -1567,6 +1573,23 @@ static std::string format_version(xex2_version version) {
                      +version.build, +version.qfe);
 }
 
+static std::string Base64(const uint8_t* data, size_t size) {
+  static const char kChars[] =
+      "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+  std::string out;
+  out.reserve((size + 2) / 3 * 4);
+  for (size_t i = 0; i < size; i += 3) {
+    uint32_t n = uint32_t(data[i]) << 16;
+    if (i + 1 < size) n |= uint32_t(data[i + 1]) << 8;
+    if (i + 2 < size) n |= data[i + 2];
+    out += kChars[(n >> 18) & 63];
+    out += kChars[(n >> 12) & 63];
+    out += i + 1 < size ? kChars[(n >> 6) & 63] : '=';
+    out += i + 2 < size ? kChars[n & 63] : '=';
+  }
+  return out;
+}
+
 X_STATUS Emulator::CompleteLaunch(const std::filesystem::path& path,
                                   const std::string_view module_path) {
   // Making changes to the UI (setting the icon) and executing game config
@@ -1675,6 +1698,30 @@ X_STATUS Emulator::CompleteLaunch(const std::filesystem::path& path,
 
     game_info_database_ =
         std::make_unique<kernel::util::GameInfoDatabase>(db.get());
+
+    // Hosted title info (xbox-dash's library: the icon of a disc game is
+    // inside its encrypted xex, so the host asks us). Sent before anything
+    // marks the title played; the failed launch then quits.
+    if (cvars::title_info) {
+      if (ui::HostIpc* host = ui::HostIpc::Get()) {
+        ui::HostIpc::Message info{{"title_id", title_id}};
+        if (game_info_database_->IsValid()) {
+          info["title"] = game_info_database_->GetTitleName(
+              static_cast<XLanguage>(kernel_state_->xconfig()->ReadSetting<uint32_t>(
+                  kernel::XCONFIG_USER_CATEGORY,
+                  kernel::XCONFIG_USER_LANGUAGE)));
+          const auto icon = game_info_database_->GetIcon();
+          if (!icon.empty()) {
+            info["icon"] = Base64(icon.data(), icon.size());
+          }
+        }
+        XELOGI("Title info for the host: {} ({}icon)", title_id,
+               info.count("icon") ? "" : "no ");
+        host->Send("title_info", std::move(info));
+      }
+      return X_STATUS_UNSUCCESSFUL;
+    }
+
     kernel_state_->xam_state()->LoadSpaInfo(db.get());
 
     kernel_state_->xam_state()->user_tracker()->AddTitleToPlayedList();
