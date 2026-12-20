@@ -24,6 +24,7 @@
 #include "xenia/ui/resources.h"
 #include "xenia/ui/ui_event.h"
 #include "xenia/ui/window.h"
+#include "xenia/ui/xbox_dash_icons.h"
 
 #define STB_IMAGE_IMPLEMENTATION
 #include "third_party/stb/stb_image.h"
@@ -352,15 +353,20 @@ void ImGuiDrawer::SetupNotificationTextures() {
     return;
   }
 
+  // Hosted (xbox-dash), the console's ring of light around the Xbox sphere
+  // instead of Xenia's own icons.
+  const auto& icons =
+      HostIpc::Get() ? xbox_dash_notification_icons : notification_icons;
+
   // We're including 4th to include all visible
   for (uint8_t i = 0; i <= 4; i++) {
-    if (notification_icons.size() < i) {
+    if (icons.size() <= i) {
       break;
     }
 
     unsigned char* image_data;
     int width, height, channels;
-    const auto user_icon = notification_icons.at(i);
+    const auto user_icon = icons.at(i);
     image_data =
         stbi_load_from_memory(user_icon.first, user_icon.second, &width,
                               &height, &channels, STBI_rgb_alpha);
