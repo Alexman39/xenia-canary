@@ -54,6 +54,9 @@ class ImGuiGuestNotification : public ImGuiNotification {
   }
 
   void UpdateNotificationState();
+  // xbox-dash: hosted, the 2012 console's toast, drawn and timed here (see the
+  // .cc); false once it's over
+  bool DrawHosted(ImGuiIO& io);
   float TextScale() const;
   ImVec4 TextColor() const;
   const ImVec2 CalculateNotificationSize(ImVec2 text_size,
@@ -62,6 +65,7 @@ class ImGuiGuestNotification : public ImGuiNotification {
   virtual void OnDraw(ImGuiIO& io) override {}
 
   float notification_draw_progress_;
+  uint64_t hosted_start_ms_ = 0;
 
  private:
   NotificationStage current_stage_;

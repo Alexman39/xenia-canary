@@ -13,7 +13,9 @@
 #include "xenia/base/platform.h"
 #include "xenia/ui/host_ipc.h"
 #include "xenia/ui/imgui_guest_notification.h"
+#include "xenia/ui/imgui_drawer.h"
 #include "xenia/ui/imgui_notification.h"
+#include "xenia/ui/xbox_dash_icons.h"
 
 #if XE_PLATFORM_WIN32
 #include <playsoundapi.h>
@@ -126,6 +128,109 @@ void ImGuiGuestNotification::UpdateNotificationState() {
   }
 }
 
+// xbox-dash: the 2012 console's toast, matched to recordings of a real one.
+// Bottom centre (where the dashboard's own toast sits, top at 590 of 720),
+// whatever position the game asked for. It opens as the orb alone, widens to
+// the right, then the text fades in; the orb inside the ring of light goes
+// sphere -> black -> trophy -> black -> sphere ...; it closes the same way
+// backwards. Times in ms; sizes at 720p.
+namespace hosted_toast {
+constexpr float kOrbIn = 120, kWiden = 250, kTextIn = 150;
+constexpr float kShown = 5800, kClose = 450;
+constexpr float kCycle = 3400;  // sphere, trophy
+constexpr float kHeight = 68, kOrb = 56, kInset = 6, kTextGap = 14,
+                kRightPad = 30, kTop = 590, kTextSize = 20, kBorder = 2;
+
+float Clamp01(float v) { return v < 0 ? 0 : v > 1 ? 1 : v; }
+float EaseOut(float v) { v = Clamp01(v); return 1 - (1 - v) * (1 - v) * (1 - v); }
+// 0 -> 1 between a and b
+float Ramp(float t, float a, float b) { return Clamp01((t - a) / (b - a)); }
+
+// the sphere's and trophy's opacity at t ms in the cycle
+void OrbLayers(float t, float& sphere, float& trophy) {
+  if (t < 900) {
+    sphere = 1;
+    trophy = 0;
+    return;
+  }
+  const float p = std::fmod(t - 900, kCycle);
+  sphere = p < 1300   ? 1
+           : p < 3000 ? 1 - Ramp(p, 1300, 1500)
+                      : Ramp(p, 3000, 3200);
+  trophy = Ramp(p, 1600, 1800) * (1 - Ramp(p, 2700, 2900));
+}
+}  // namespace hosted_toast
+
+bool ImGuiGuestNotification::DrawHosted(ImGuiIO& io) {
+  using namespace hosted_toast;
+  const uint64_t now = Clock::QueryHostUptimeMillis();
+  if (!hosted_start_ms_) {
+    hosted_start_ms_ = now;
+  }
+  const float t = float(now - hosted_start_ms_);
+  if (t > kShown + kClose) {
+    return false;
+  }
+  // closing runs the opening backwards
+  const float u = t < kShown ? t : (kShown - t) / kClose * (kOrbIn + kWiden +
+                                                             kTextIn) +
+                                       kOrbIn + kWiden + kTextIn;
+  const float orb_in = EaseOut(u / kOrbIn);
+  const float widen = EaseOut((u - kOrbIn) / kWiden);
+  const float text_in = Ramp(u, kOrbIn + kWiden, kOrbIn + kWiden + kTextIn);
+
+  const ImVec2 screen = io.DisplaySize;
+  const float s = std::fminf(screen.x / 1280.0f, screen.y / 720.0f);
+  ImFont* font = io.Fonts->Fonts[0];
+  const float text_size = kTextSize * s;
+  // an XNotify toast has only a description; an achievement has both lines
+  std::string text(GetTitle());
+  if (!GetDescription().empty()) {
+    text += text.empty() ? "" : "\n";
+    text += GetDescription();
+  }
+  const ImVec2 text_extent =
+      font->CalcTextSizeA(text_size, FLT_MAX, -1.0f, text.c_str());
+
+  const float h = kHeight * s;
+  const float full_w = (kInset + kOrb + kTextGap + kRightPad) * s + text_extent.x;
+  const float w = h + (full_w - h) * widen;
+  const ImVec2 p0(std::roundf(screen.x * 0.5f - full_w * 0.5f),
+                  std::roundf(screen.y * 0.5f + (kTop - 360.0f) * s));
+  const ImVec2 p1(p0.x + w, p0.y + h);
+
+  ImDrawList* draw = ImGui::GetForegroundDrawList();
+  const float alpha = orb_in;
+  // the pill, with its light edge
+  draw->AddRectFilled(p0, p1, ImGui::GetColorU32(ImVec4(0.243f, 0.243f, 0.243f, 0.94f * alpha)), h * 0.5f);
+  draw->AddRect(p0, p1, ImGui::GetColorU32(ImVec4(0.55f, 0.55f, 0.55f, 0.8f * alpha)), h * 0.5f, 0, kBorder * s);
+
+  // the orb: ring of light (the player's quadrant lit), then the layers
+  const float orb = kOrb * s * (0.6f + 0.4f * orb_in);
+  const ImVec2 c(p0.x + (kInset + kOrb * 0.5f) * s, p0.y + h * 0.5f);
+  const ImVec2 o0(c.x - orb * 0.5f, c.y - orb * 0.5f), o1(c.x + orb * 0.5f, c.y + orb * 0.5f);
+  auto layer = [&](ImmediateTexture* texture, float opacity) {
+    if (texture && opacity > 0) {
+      draw->AddImage(reinterpret_cast<ImTextureID>(texture), o0, o1, ImVec2(0, 0), ImVec2(1, 1),
+                     ImGui::GetColorU32(ImVec4(1, 1, 1, opacity * alpha)));
+    }
+  };
+  float sphere, trophy;
+  OrbLayers(t, sphere, trophy);
+  layer(GetDrawer()->GetNotificationIcon(GetUserIndex()), 1);
+  layer(GetDrawer()->GetNotificationTexture(kXboxDashSphereLayer), sphere);
+  layer(GetDrawer()->GetNotificationTexture(kXboxDashTrophyLayer), trophy);
+
+  // the text, clipped to the pill while it widens
+  if (text_in > 0) {
+    const ImVec2 at(p0.x + (kInset + kOrb + kTextGap) * s, c.y - text_extent.y * 0.5f);
+    draw->PushClipRect(p0, ImVec2(p1.x - h * 0.3f, p1.y), true);
+    draw->AddText(font, text_size, at, ImGui::GetColorU32(ImVec4(0.92f, 0.92f, 0.92f, text_in)), text.c_str());
+    draw->PopClipRect();
+  }
+  return true;
+}
+
 const ImVec2 ImGuiGuestNotification::CalculateNotificationSize(ImVec2 text_size,
                                                                float scale) {
   const ImVec2 result = ImVec2(floorf((default_notification_icon_size.x +
@@ -140,6 +245,12 @@ const ImVec2 ImGuiGuestNotification::CalculateNotificationSize(ImVec2 text_size,
 }
 
 void AchievementNotificationWindow::OnDraw(ImGuiIO& io) {
+  if (HostIpc::Get()) {
+    if (!DrawHosted(io)) {
+      delete this;
+    }
+    return;
+  }
   UpdateNotificationState();
 
   if (IsNotificationExpired()) {
@@ -209,6 +320,12 @@ void AchievementNotificationWindow::OnDraw(ImGuiIO& io) {
 }
 
 void XNotifyWindow::OnDraw(ImGuiIO& io) {
+  if (HostIpc::Get()) {
+    if (!DrawHosted(io)) {
+      delete this;
+    }
+    return;
+  }
   UpdateNotificationState();
 
   if (IsNotificationExpired()) {

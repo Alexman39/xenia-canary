@@ -10,6 +10,7 @@
 #ifndef XENIA_UI_IMGUI_DRAWER_H_
 #define XENIA_UI_IMGUI_DRAWER_H_
 
+#include <algorithm>
 #include <cstddef>
 #include <cstdint>
 #include <memory>
@@ -73,10 +74,19 @@ class ImGuiDrawer : public WindowInputListener, public UIDrawer {
       IconsData data);
 
   ImmediateTexture* GetNotificationIcon(uint8_t user_index) {
-    if (user_index >= notification_icon_textures_.size()) {
+    // the first five are the icons by user index (hosted, layers follow)
+    if (user_index >= std::min<size_t>(5, notification_icon_textures_.size())) {
       user_index = 0;
     }
     return notification_icon_textures_.at(user_index).get();
+  }
+
+  // xbox-dash: an icon by its index in the icon list (the toast's layers), or
+  // nullptr
+  ImmediateTexture* GetNotificationTexture(size_t index) {
+    return index < notification_icon_textures_.size()
+               ? notification_icon_textures_[index].get()
+               : nullptr;
   }
 
   ImmediateTexture* GetLockedAchievementIcon() {

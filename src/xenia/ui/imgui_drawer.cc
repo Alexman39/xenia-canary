@@ -358,11 +358,9 @@ void ImGuiDrawer::SetupNotificationTextures() {
   const auto& icons =
       HostIpc::Get() ? xbox_dash_notification_icons : notification_icons;
 
-  // We're including 4th to include all visible
-  for (uint8_t i = 0; i <= 4; i++) {
-    if (icons.size() <= i) {
-      break;
-    }
+  // We're including 4th to include all visible (hosted, the toast's sphere
+  // and trophy layers follow)
+  for (size_t i = 0; i < icons.size(); i++) {
 
     unsigned char* image_data;
     int width, height, channels;
