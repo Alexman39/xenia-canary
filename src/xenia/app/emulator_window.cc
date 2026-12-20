@@ -9,6 +9,8 @@
 
 #include "xenia/app/emulator_window.h"
 
+#include <set>
+
 #include "third_party/imgui/imgui.h"
 #include "third_party/stb/stb_image_write.h"
 #if defined(__clang__)
@@ -352,7 +354,21 @@ void EmulatorWindow::OpenHostGuide(uint32_t user_index) {
       emulator_->kernel_state()->xam_state()->IsUIActive()) {
     return;
   }
-  xe::ui::HostIpc::Message request = {{"user_index", int64_t(user_index)}};
+  // who's on this controller (the host's Guide is theirs; nobody: the
+  // console's Guide asks them to sign in), and who's playing at all
+  auto* xam_state = emulator_->kernel_state()->xam_state();
+  std::string signed_in;
+  for (uint32_t i = 0; i < XUserMaxUserCount; ++i) {
+    if (auto* profile = xam_state->GetUserProfile(i)) {
+      signed_in += fmt::format("{}{:016X}", signed_in.empty() ? "" : ",",
+                               profile->xuid());
+    }
+  }
+  auto* own = xam_state->GetUserProfile(user_index);
+  xe::ui::HostIpc::Message request = {
+      {"user_index", int64_t(user_index)},
+      {"xuid", own ? fmt::format("{:016X}", own->xuid()) : std::string()},
+      {"signed_in", signed_in}};
   // the frame the Guide is drawn over, taken before the game stops
   xe::ui::RawImage frame;
   auto* presenter = emulator_->graphics_system()->presenter();
@@ -367,8 +383,62 @@ void EmulatorWindow::OpenHostGuide(uint32_t user_index) {
   // On "quit" (or the host gone) the host ends Xenia: staying paused means
   // the game doesn't run on, or save, meanwhile.
   if (reply && xe::ui::HostIpc::GetString(*reply, "action") == "resume") {
+    HostGuideSignin(*reply, user_index);
     emulator_->Resume();
   }
+}
+
+// What the player did in the host's Guide about this controller's profile:
+// signed one in ("signin": XUID), created one to sign in ("create_profile":
+// gamertag; only Xenia writes profiles) or signed out ("signout"). The game
+// hears of it as on the console (the sign-in changed notification).
+void EmulatorWindow::HostGuideSignin(const xe::ui::HostIpc::Message& reply,
+                                     uint32_t user_index) {
+  auto* xam_state = emulator_->kernel_state()->xam_state();
+  auto* profiles = xam_state->profile_manager();
+  if (xe::ui::HostIpc::GetString(reply, "signout") == "1") {
+    if (xam_state->GetUserProfile(user_index)) {
+      profiles->Logout(uint8_t(user_index));
+    }
+    return;
+  }
+  uint64_t xuid = 0;
+  const std::string tag = xe::ui::HostIpc::GetString(reply, "create_profile");
+  if (!tag.empty()) {
+    std::set<uint64_t> before;
+    for (const auto& [id, account] : *profiles->GetAccounts()) {
+      before.insert(id);
+    }
+    if (kernel::xam::ProfileManager::IsGamertagValid(tag) &&
+        profiles->CreateProfile(tag, false, false)) {
+      for (const auto& [id, account] : *profiles->GetAccounts()) {
+        if (!before.count(id)) {
+          xuid = id;
+        }
+      }
+    }
+    if (!xuid) {
+      XELOGE("Guide: couldn't create the profile {}", tag);
+      return;
+    }
+  } else {
+    const std::string hex = xe::ui::HostIpc::GetString(reply, "signin");
+    xuid = hex.empty() ? 0 : string_util::from_string<uint64_t>(hex, true);
+  }
+  if (!xuid || !profiles->GetAccount(xuid)) {
+    return;
+  }
+  // one profile plays on one controller
+  for (uint32_t i = 0; i < XUserMaxUserCount; ++i) {
+    auto* profile = xam_state->GetUserProfile(i);
+    if (profile && profile->xuid() == xuid) {
+      return;
+    }
+  }
+  if (xam_state->GetUserProfile(user_index)) {
+    profiles->Logout(uint8_t(user_index));
+  }
+  profiles->Login(xuid, uint8_t(user_index));
 }
 
 void EmulatorWindow::EmulatorWindowListener::OnClosing(ui::UIEvent& e) {

@@ -15,6 +15,7 @@
 
 #include "xenia/app/profile_dialogs.h"
 #include "xenia/emulator.h"
+#include "xenia/ui/host_ipc.h"
 #include "xenia/gpu/command_processor.h"
 #include "xenia/ui/imgui_dialog.h"
 #include "xenia/ui/imgui_drawer.h"
@@ -325,6 +326,8 @@ class EmulatorWindow {
 
   void HostGuideListener();
   void OpenHostGuide(uint32_t user_index);
+  void HostGuideSignin(const xe::ui::HostIpc::Message& reply,
+                       uint32_t user_index);
 
   std::string base_title_;
   bool initializing_shader_storage_ = false;
