@@ -267,6 +267,8 @@ void EmulatorWindow::OnEmulatorInitialized() {
   const bool hosted = xe::ui::HostIpc::Get() != nullptr;
   if (hosted) {
     disable_hotkeys_ = true;
+    // the console has no pointer: none over the game
+    window_->SetCursorVisibility(ui::Window::CursorVisibility::kHidden);
   } else if (!emulator_->kernel_state()
                   ->xam_state()
                   ->profile_manager()

@@ -42,6 +42,8 @@ class GTKWindow : public Window {
 
   void ApplyNewFullscreen() override;
   void ApplyNewTitle() override;
+  void ApplyNewCursorVisibility(
+      CursorVisibility old_cursor_visibility) override;
   void ApplyNewMainMenu(MenuItem* old_main_menu) override;
   // Mouse capture seems to happen implicitly compared to Windows.
   void FocusImpl() override;

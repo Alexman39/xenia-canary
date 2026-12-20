@@ -268,6 +268,28 @@ void GTKWindow::ApplyNewFullscreen() {
   }
 }
 
+// Hidden: a blank cursor on the window and its drawing area (xbox-dash hides
+// it over a hosted game, as the console has no pointer). Auto-hiding isn't
+// implemented here, so it shows like visible.
+void GTKWindow::ApplyNewCursorVisibility(
+    CursorVisibility old_cursor_visibility) {
+  const bool hidden = GetCursorVisibility() == CursorVisibility::kHidden;
+  for (GtkWidget* widget : {window_, drawing_area_}) {
+    GdkWindow* gdk_window = widget ? gtk_widget_get_window(widget) : nullptr;
+    if (!gdk_window) {
+      continue;
+    }
+    GdkCursor* cursor =
+        hidden ? gdk_cursor_new_from_name(gdk_window_get_display(gdk_window),
+                                          "none")
+               : nullptr;
+    gdk_window_set_cursor(gdk_window, cursor);
+    if (cursor) {
+      g_object_unref(cursor);
+    }
+  }
+}
+
 void GTKWindow::ApplyNewTitle() {
   gtk_window_set_title(GTK_WINDOW(window_), GetTitle().c_str());
 }
