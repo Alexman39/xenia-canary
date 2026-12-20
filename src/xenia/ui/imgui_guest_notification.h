@@ -54,6 +54,8 @@ class ImGuiGuestNotification : public ImGuiNotification {
   }
 
   void UpdateNotificationState();
+  float TextScale() const;
+  ImVec4 TextColor() const;
   const ImVec2 CalculateNotificationSize(ImVec2 text_size,
                                          float scale) override;
 

@@ -27,19 +27,23 @@ DEFINE_string(notification_sound_path, "",
 namespace xe {
 namespace ui {
 
-// The toast's look: Xenia's own, or hosted (xbox-dash), the dashboard's: a
-// dark pill with a green edge. Pushes one style var and three colors.
+// The toast's look: Xenia's own, or hosted (xbox-dash), the 2012 console's
+// as the dashboard draws it: a grey pill with a light 2px edge, measured from
+// a recording (68px tall at 720p). Pushes two style vars and three colors.
 static void PushToastStyle(float window_scale, float rounding,
                            const ImVec4& background, const ImVec4& border) {
   if (HostIpc::Get()) {
-    const ImVec4 hosted_background(0.10f, 0.10f, 0.10f, 0.93f);
-    ImGui::PushStyleVar(ImGuiStyleVar_WindowRounding, 40.0f * window_scale);
+    const ImVec4 hosted_background(0.243f, 0.243f, 0.243f, 0.92f);
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowRounding, 34.0f * window_scale);
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowBorderSize, 2.0f * window_scale);
     ImGui::PushStyleColor(ImGuiCol_WindowBg, hosted_background);
     ImGui::PushStyleColor(ImGuiCol_Separator, hosted_background);
-    ImGui::PushStyleColor(ImGuiCol_Border, ImVec4(0.42f, 0.74f, 0.13f, 1.0f));
+    ImGui::PushStyleColor(ImGuiCol_Border, ImVec4(0.67f, 0.67f, 0.67f, 0.75f));
     return;
   }
   ImGui::PushStyleVar(ImGuiStyleVar_WindowRounding, rounding * window_scale);
+  ImGui::PushStyleVar(ImGuiStyleVar_WindowBorderSize,
+                      ImGui::GetStyle().WindowBorderSize);
   ImGui::PushStyleColor(ImGuiCol_WindowBg, background);
   ImGui::PushStyleColor(ImGuiCol_Separator, background);
   ImGui::PushStyleColor(ImGuiCol_Border, border);
@@ -58,6 +62,17 @@ ImGuiGuestNotification::ImGuiGuestNotification(ui::ImGuiDrawer* imgui_drawer,
 }
 
 ImGuiGuestNotification::~ImGuiGuestNotification() {}
+
+// Hosted, the console's text: 20px at 720p in light grey (Xenia's own is
+// 27.6px white)
+float ImGuiGuestNotification::TextScale() const {
+  return HostIpc::Get() ? 20.0f / default_font_size
+                        : default_notification_text_scale;
+}
+
+ImVec4 ImGuiGuestNotification::TextColor() const {
+  return HostIpc::Get() ? ImVec4(0.886f, 0.886f, 0.886f, 1.0f) : white_color;
+}
 
 void ImGuiGuestNotification::UpdateNotificationState() {
   switch (current_stage_) {
@@ -142,7 +157,7 @@ void AchievementNotificationWindow::OnDraw(ImGuiIO& io) {
                  screen_size.y / default_drawing_resolution.y);
   const float font_scale = default_font_size / io.Fonts->Fonts[0]->FontSize;
   const ImVec2 text_size = io.Fonts->Fonts[0]->CalcTextSizeA(
-      default_font_size * default_notification_text_scale * window_scale,
+      default_font_size * TextScale() * window_scale,
       FLT_MAX, -1.0f, longest_notification_text_line.data());
 
   const ImVec2 final_notification_size =
@@ -171,8 +186,7 @@ void AchievementNotificationWindow::OnDraw(ImGuiIO& io) {
 
   ImGui::Begin("Notification Window", NULL, NOTIFY_TOAST_FLAGS);
   {
-    ImGui::SetWindowFontScale(default_notification_text_scale * font_scale *
-                              window_scale);
+    ImGui::SetWindowFontScale(TextScale() * font_scale * window_scale);
     // Set offset to image to prevent it from being right on border.
     ImGui::SetCursorPos(ImVec2(final_notification_size.x * 0.005f,
                                final_notification_size.y * 0.05f));
@@ -184,11 +198,11 @@ void AchievementNotificationWindow::OnDraw(ImGuiIO& io) {
 
     ImGui::SameLine();
     if (notification_draw_progress_ > 0.5f) {
-      ImGui::TextColored(white_color, "%s", GetNotificationText().data());
+      ImGui::TextColored(TextColor(), "%s", GetNotificationText().data());
     }
   }
   // Restore previous style
-  ImGui::PopStyleVar();
+  ImGui::PopStyleVar(2);
   ImGui::PopStyleColor(3);
 
   ImGui::End();
@@ -212,7 +226,7 @@ void XNotifyWindow::OnDraw(ImGuiIO& io) {
                  screen_size.y / default_drawing_resolution.y);
   const float font_scale = default_font_size / io.Fonts->Fonts[0]->FontSize;
   const ImVec2 text_size = io.Fonts->Fonts[0]->CalcTextSizeA(
-      default_font_size * default_notification_text_scale * window_scale,
+      default_font_size * TextScale() * window_scale,
       FLT_MAX, -1.0f, longest_notification_text_line.data());
 
   const ImVec2 final_notification_size =
@@ -241,8 +255,7 @@ void XNotifyWindow::OnDraw(ImGuiIO& io) {
 
   ImGui::Begin("Notification Window", NULL, NOTIFY_TOAST_FLAGS);
   {
-    ImGui::SetWindowFontScale(default_notification_text_scale * font_scale *
-                              window_scale);
+    ImGui::SetWindowFontScale(TextScale() * font_scale * window_scale);
     // Set offset to image to prevent it from being right on border.
     ImGui::SetCursorPos(ImVec2(final_notification_size.x * 0.005f,
                                final_notification_size.y * 0.05f));
@@ -258,11 +271,11 @@ void XNotifyWindow::OnDraw(ImGuiIO& io) {
 
     ImGui::SameLine();
     if (notification_draw_progress_ > 0.5f) {
-      ImGui::TextColored(white_color, "%s", GetDescription().data());
+      ImGui::TextColored(TextColor(), "%s", GetDescription().data());
     }
   }
   // Restore previous style
-  ImGui::PopStyleVar();
+  ImGui::PopStyleVar(2);
   ImGui::PopStyleColor(3);
 
   ImGui::End();
