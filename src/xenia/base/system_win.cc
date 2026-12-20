@@ -7,6 +7,7 @@
  ******************************************************************************
  */
 
+#include <functional>
 #include <map>
 #include "xenia/base/platform_win.h"
 #include "xenia/base/string.h"
@@ -25,8 +26,22 @@ void LaunchFileExplorer(const std::filesystem::path& url) {
                 SW_SHOWNORMAL);
 }
 
+static std::function<void(SimpleMessageBoxType, std::string_view)>
+    simple_message_box_handler;
+
+void SetSimpleMessageBoxHandler(
+    std::function<void(SimpleMessageBoxType type, std::string_view message)>
+        handler) {
+  simple_message_box_handler = std::move(handler);
+}
+
 void ShowSimpleMessageBox(SimpleMessageBoxType type,
                           const std::string_view message) {
+  // hosted (xbox-dash), the host shows it
+  if (simple_message_box_handler) {
+    simple_message_box_handler(type, message);
+    return;
+  }
   const wchar_t* title;
   std::u16string wide_message = xe::to_utf16(message);
   DWORD type_flags = MB_OK | MB_APPLMODAL | MB_SETFOREGROUND;

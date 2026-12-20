@@ -30,7 +30,8 @@ struct RawImage;
 // --host_ipc), which draws the system UI games ask for (keyboard, sign-in,
 // message boxes...) in place of Xenia's own dialogs.
 //
-// One JSON object per line over a Unix socket, both ways:
+// One JSON object per line over a Unix socket (a named pipe on Windows, as
+// Node serves it there), both ways:
 //  - requests from Xenia: {"id": 1, "type": "keyboard", ...fields}, answered
 //    by the host with {"reply_to": 1, ...fields};
 //  - events from Xenia (no reply): {"type": "...", ...fields};
@@ -74,7 +75,8 @@ class HostIpc {
                         int64_t fallback);
 
  private:
-  explicit HostIpc(int socket);
+  // a socket fd (Linux) or a pipe HANDLE opened for overlapped I/O (Windows)
+  explicit HostIpc(intptr_t connection);
   ~HostIpc() = delete;
 
   bool Write(std::string_view type, std::optional<uint64_t> id,
@@ -83,7 +85,7 @@ class HostIpc {
   void OnLine(std::string_view line);
   void SetHostUIActive(bool active);
 
-  int socket_;
+  intptr_t connection_;
   std::thread reader_;
   std::mutex write_mutex_;
 

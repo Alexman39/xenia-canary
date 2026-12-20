@@ -26,12 +26,20 @@
 #include <sys/socket.h>
 #include <sys/un.h>
 #include <unistd.h>
+#elif XE_PLATFORM_WIN32
+#include "xenia/base/platform_win.h"
+#include "xenia/base/string.h"
 #endif
 
 DEFINE_transient_string(
     host_ipc, "",
-    "Unix socket of the program hosting the emulator (xbox-dash), which then "
-    "draws the system UI that games ask for.",
+    "Unix socket (Windows: named pipe) of the program hosting the emulator "
+    "(xbox-dash), which then draws the system UI that games ask for.",
+    "UI");
+DEFINE_transient_string(
+    host_ipc_frames, "",
+    "Where frames for the host's UI are saved: this path plus .frame<N>.png "
+    "(default: next to the --host_ipc socket).",
     "UI");
 
 namespace xe {
@@ -62,7 +70,23 @@ HostIpc* HostIpc::Get() {
       return nullptr;
     }
     XELOGI("HostIpc: Connected to {}", cvars::host_ipc);
-    auto* host = new HostIpc(fd);
+    auto* host = new HostIpc(intptr_t(fd));
+#elif XE_PLATFORM_WIN32
+    // Overlapped, so the reader thread's pending read doesn't block writes
+    // (a synchronous handle serializes them).
+    std::u16string name = xe::to_utf16(cvars::host_ipc);
+    HANDLE pipe = CreateFileW(reinterpret_cast<LPCWSTR>(name.c_str()),
+                              GENERIC_READ | GENERIC_WRITE, 0, nullptr,
+                              OPEN_EXISTING, FILE_FLAG_OVERLAPPED, nullptr);
+    if (pipe == INVALID_HANDLE_VALUE) {
+      XELOGE("HostIpc: Can't connect to {}: error {}", cvars::host_ipc,
+             GetLastError());
+      return nullptr;
+    }
+    XELOGI("HostIpc: Connected to {}", cvars::host_ipc);
+    auto* host = new HostIpc(intptr_t(pipe));
+#endif
+#if XE_PLATFORM_LINUX || XE_PLATFORM_WIN32
     // Xenia's native message boxes (errors, warnings) go to the host too.
     xe::SetSimpleMessageBoxHandler([host](SimpleMessageBoxType type,
                                           std::string_view message) {
@@ -81,7 +105,7 @@ HostIpc* HostIpc::Get() {
   return instance;
 }
 
-HostIpc::HostIpc(int socket) : socket_(socket) {
+HostIpc::HostIpc(intptr_t connection) : connection_(connection) {
   reader_ = std::thread([this]() { ReadLoop(); });
   reader_.detach();
 }
@@ -131,7 +155,10 @@ std::string HostIpc::SaveFrame(const RawImage& image) {
   std::string path;
   {
     std::lock_guard lock(mutex_);
-    path = fmt::format("{}.frame{}.png", cvars::host_ipc, next_frame_++);
+    path = fmt::format("{}.frame{}.png",
+                       cvars::host_ipc_frames.empty() ? cvars::host_ipc
+                                                      : cvars::host_ipc_frames,
+                       next_frame_++);
   }
   // The capture's fourth channel is unused (X8): make it opaque.
   std::vector<uint8_t> pixels(image.data);
@@ -235,7 +262,7 @@ bool HostIpc::Write(std::string_view type, std::optional<uint64_t> id,
 #if XE_PLATFORM_LINUX
   std::lock_guard lock(write_mutex_);
   for (size_t written = 0; written < line.size();) {
-    ssize_t n = ::send(socket_, line.data() + written, line.size() - written,
+    ssize_t n = ::send(int(connection_), line.data() + written, line.size() - written,
                        MSG_NOSIGNAL);
     if (n <= 0) {
       if (n < 0 && errno == EINTR) {
@@ -247,23 +274,64 @@ bool HostIpc::Write(std::string_view type, std::optional<uint64_t> id,
     written += size_t(n);
   }
   return true;
+#elif XE_PLATFORM_WIN32
+  std::lock_guard lock(write_mutex_);
+  HANDLE pipe = HANDLE(connection_);
+  OVERLAPPED overlapped = {};
+  overlapped.hEvent = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+  bool ok = overlapped.hEvent != nullptr;
+  for (size_t written = 0; ok && written < line.size();) {
+    DWORD n = 0;
+    ResetEvent(overlapped.hEvent);
+    if (!WriteFile(pipe, line.data() + written, DWORD(line.size() - written),
+                   nullptr, &overlapped) &&
+        GetLastError() != ERROR_IO_PENDING) {
+      ok = false;
+    } else if (!GetOverlappedResult(pipe, &overlapped, &n, TRUE) || !n) {
+      ok = false;
+    }
+    written += n;
+  }
+  if (!ok) {
+    XELOGE("HostIpc: Write failed: error {}", GetLastError());
+  }
+  if (overlapped.hEvent) {
+    CloseHandle(overlapped.hEvent);
+  }
+  return ok;
 #else
   return false;
 #endif
 }
 
 void HostIpc::ReadLoop() {
-#if XE_PLATFORM_LINUX
+#if XE_PLATFORM_LINUX || XE_PLATFORM_WIN32
+#if XE_PLATFORM_WIN32
+  OVERLAPPED overlapped = {};
+  overlapped.hEvent = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+#endif
   std::string received;
   char chunk[4096];
   while (true) {
-    ssize_t n = ::read(socket_, chunk, sizeof(chunk));
+#if XE_PLATFORM_LINUX
+    ssize_t n = ::read(int(connection_), chunk, sizeof(chunk));
     if (n < 0 && errno == EINTR) {
       continue;
     }
     if (n <= 0) {
       break;
     }
+#else
+    DWORD n = 0;
+    ResetEvent(overlapped.hEvent);
+    if ((!ReadFile(HANDLE(connection_), chunk, DWORD(sizeof(chunk)), nullptr,
+                   &overlapped) &&
+         GetLastError() != ERROR_IO_PENDING) ||
+        !GetOverlappedResult(HANDLE(connection_), &overlapped, &n, TRUE) ||
+        !n) {
+      break;
+    }
+#endif
     received.append(chunk, size_t(n));
     size_t start = 0;
     for (size_t end; (end = received.find('\n', start)) != std::string::npos;
@@ -272,6 +340,9 @@ void HostIpc::ReadLoop() {
     }
     received.erase(0, start);
   }
+#if XE_PLATFORM_WIN32
+  CloseHandle(overlapped.hEvent);
+#endif
 #endif
   XELOGI("HostIpc: Host disconnected");
   std::lock_guard lock(mutex_);

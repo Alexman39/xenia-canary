@@ -67,6 +67,22 @@ class Win32Window : public Window {
     kUserMessageAutoHideCursor = WM_USER,
   };
 
+  // xbox-dash: embedded (--embed_window), the window is a child of a foreign
+  // window (the host's, in another process), filling it, without a menu or
+  // fullscreen of its own, and kept above the host's own child windows.
+  bool IsEmbedded() const { return embed_parent_ != nullptr; }
+  void FillEmbedParent();
+  void RaiseInEmbedParent();
+  // While the host draws system UI (see HostIpc), it shows through instead.
+  void SetHiddenForHostUI(bool hidden);
+  static void CALLBACK EmbedParentEvent(HWINEVENTHOOK hook, DWORD event,
+                                        HWND hwnd, LONG id_object,
+                                        LONG id_child, DWORD event_thread,
+                                        DWORD event_time);
+  HWND embed_parent_ = nullptr;
+  HWINEVENTHOOK embed_hook_ = nullptr;
+  bool hidden_for_host_ui_ = false;
+
   BOOL AdjustWindowRectangle(RECT& rect, DWORD style, BOOL menu, DWORD ex_style,
                              UINT dpi) const;
   BOOL AdjustWindowRectangle(RECT& rect) const;

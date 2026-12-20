@@ -9,9 +9,13 @@
 
 #include "xenia/ui/window_win.h"
 
+#include <cstdlib>
+
 #include "xenia/base/assert.h"
+#include "xenia/base/cvar.h"
 #include "xenia/base/filesystem.h"
 #include "xenia/base/logging.h"
+#include "xenia/ui/host_ipc.h"
 #include "xenia/ui/surface_win.h"
 
 // Must be included before Windows headers for things like NOMINMAX.
@@ -23,8 +27,17 @@
 #include <ShellScalingApi.h>
 #include <dwmapi.h>
 
+DEFINE_transient_string(
+    embed_window, "",
+    "Window handle (HWND, decimal or 0x hex) to embed the emulator window into, "
+    "filling it, instead of opening a top-level window.",
+    "UI");
+
 namespace xe {
 namespace ui {
+
+// the embedded window, for the WinEvent hook (there's only ever one)
+static Win32Window* embedded_window = nullptr;
 
 std::unique_ptr<Window> Window::Create(WindowedAppContext& app_context,
                                        const std::string_view title,
@@ -45,6 +58,17 @@ Win32Window::Win32Window(WindowedAppContext& app_context,
 
 Win32Window::~Win32Window() {
   EnterDestructor();
+  if (embed_parent_) {
+    if (HostIpc* host = HostIpc::Get()) {
+      host->SetHostUIListener(nullptr);
+    }
+    if (embed_hook_) {
+      UnhookWinEvent(embed_hook_);
+      embed_hook_ = nullptr;
+    }
+    embedded_window = nullptr;
+    embed_parent_ = nullptr;
+  }
   if (cursor_auto_hide_timer_) {
     DeleteTimerQueueTimer(nullptr, cursor_auto_hide_timer_, nullptr);
     cursor_auto_hide_timer_ = nullptr;
@@ -96,8 +120,19 @@ bool Win32Window::OpenImpl() {
     has_registered_class = true;
   }
 
+  if (!cvars::embed_window.empty()) {
+    HWND parent = reinterpret_cast<HWND>(
+        uintptr_t(std::strtoull(cvars::embed_window.c_str(), nullptr, 0)));
+    if (!parent || !IsWindow(parent)) {
+      XELOGE("Win32Window: Can't embed into window {}", cvars::embed_window);
+      return false;
+    }
+    embed_parent_ = parent;
+  }
+
+  // Embedded, the host provides all the UI.
   const Win32MenuItem* main_menu =
-      static_cast<const Win32MenuItem*>(GetMainMenu());
+      IsEmbedded() ? nullptr : static_cast<const Win32MenuItem*>(GetMainMenu());
 
   // Setup the initial size for the non-fullscreen window. With per-monitor DPI,
   // this is also done to be able to obtain the initial window rectangle (with
@@ -115,8 +150,11 @@ bool Win32Window::OpenImpl() {
   // Even with per-monitor DPI, take the closest approximation (system DPI) to
   // potentially more accurately determine the initial monitor.
   dpi_ = GetCurrentSystemDpi();
-  DWORD window_style = WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN | WS_CLIPSIBLINGS;
-  DWORD window_ex_style = WS_EX_APPWINDOW | WS_EX_CONTROLPARENT;
+  DWORD window_style =
+      (IsEmbedded() ? WS_CHILD : WS_OVERLAPPEDWINDOW) | WS_CLIPCHILDREN |
+      WS_CLIPSIBLINGS;
+  DWORD window_ex_style =
+      IsEmbedded() ? DWORD(0) : DWORD(WS_EX_APPWINDOW | WS_EX_CONTROLPARENT);
   RECT window_size_rect;
   window_size_rect.left = 0;
   window_size_rect.top = 0;
@@ -126,15 +164,21 @@ bool Win32Window::OpenImpl() {
                                                 dpi_, USER_DEFAULT_SCREEN_DPI));
   AdjustWindowRectangle(window_size_rect, window_style,
                         BOOL(main_menu != nullptr), window_ex_style, dpi_);
+  int window_x = CW_USEDEFAULT, window_y = CW_USEDEFAULT;
+  if (IsEmbedded()) {
+    // filling the parent's client area
+    GetClientRect(embed_parent_, &window_size_rect);
+    window_x = 0;
+    window_y = 0;
+  }
   // Create the window. Though WM_NCCREATE will assign to `hwnd_` too, still do
   // the assignment here to handle the case of a failure after WM_NCCREATE, for
   // instance.
   hwnd_ = CreateWindowExW(
       window_ex_style, L"XeniaWindowClass",
       reinterpret_cast<LPCWSTR>(xe::to_utf16(GetTitle()).c_str()), window_style,
-      CW_USEDEFAULT, CW_USEDEFAULT,
-      window_size_rect.right - window_size_rect.left,
-      window_size_rect.bottom - window_size_rect.top, nullptr, nullptr,
+      window_x, window_y, window_size_rect.right - window_size_rect.left,
+      window_size_rect.bottom - window_size_rect.top, embed_parent_, nullptr,
       hinstance, this);
   if (!hwnd_) {
     XELOGE("CreateWindowExW failed");
@@ -155,7 +199,7 @@ bool Win32Window::OpenImpl() {
       initial_monitor_dpi = monitor_dpi_x;
     }
   }
-  if (dpi_ != initial_monitor_dpi) {
+  if (!IsEmbedded() && dpi_ != initial_monitor_dpi) {
     dpi_ = initial_monitor_dpi;
     WINDOWPLACEMENT initial_dpi_placement;
     // Note that WINDOWPLACEMENT contains workspace coordinates, which are
@@ -225,7 +269,25 @@ bool Win32Window::OpenImpl() {
                  reinterpret_cast<LPARAM>(icon_));
   }
 
-  if (IsFullscreen()) {
+  if (IsEmbedded()) {
+    // Follow the parent's size, and see its other children (the host's own
+    // drawing surfaces, which it may recreate at any time) to stay above
+    // them. Out of context: the callbacks come through this thread's
+    // message loop.
+    embedded_window = this;
+    DWORD parent_process = 0;
+    GetWindowThreadProcessId(embed_parent_, &parent_process);
+    embed_hook_ = SetWinEventHook(EVENT_OBJECT_SHOW,
+                                  EVENT_OBJECT_LOCATIONCHANGE, nullptr,
+                                  EmbedParentEvent, parent_process, 0,
+                                  WINEVENT_OUTOFCONTEXT);
+    if (HostIpc* host = HostIpc::Get()) {
+      host->SetHostUIListener([this](bool active) {
+        app_context().CallInUIThread(
+            [this, active]() { SetHiddenForHostUI(active); });
+      });
+    }
+  } else if (IsFullscreen()) {
     // Go fullscreen after setting up everything related to the placement of the
     // non-fullscreen window.
     WindowDestructionReceiver destruction_receiver(this);
@@ -241,6 +303,9 @@ bool Win32Window::OpenImpl() {
 
   // Finally show the window.
   ShowWindow(hwnd_, SW_SHOWNORMAL);
+  if (IsEmbedded()) {
+    RaiseInEmbedParent();
+  }
 
   // Report the initial actual state after opening, messages for which might
   // have missed if they were processed during CreateWindowExW when the HWND was
@@ -331,6 +396,10 @@ uint32_t Win32Window::GetLatestDpiImpl() const {
 }
 
 void Win32Window::ApplyNewFullscreen() {
+  // Embedded, fullscreen is the host's business.
+  if (IsEmbedded()) {
+    return;
+  }
   // Various functions here may send messages that may result in the
   // listeners being invoked, and potentially cause the destruction of the
   // window or fullscreen being toggled from inside this function.
@@ -484,6 +553,9 @@ void Win32Window::LoadAndApplyIcon(const void* buffer, size_t size,
 }
 
 void Win32Window::ApplyNewMainMenu(MenuItem* old_main_menu) {
+  if (IsEmbedded()) {
+    return;
+  }
   if (IsFullscreen()) {
     // The menu will be set when exiting fullscreen.
     return;
@@ -545,6 +617,60 @@ void Win32Window::ApplyNewCursorVisibility(
 }
 
 void Win32Window::FocusImpl() { SetFocus(hwnd_); }
+
+void Win32Window::FillEmbedParent() {
+  RECT client;
+  if (!hwnd_ || !embed_parent_ || !GetClientRect(embed_parent_, &client)) {
+    return;
+  }
+  // WM_SIZE reports the new size as for any window
+  SetWindowPos(hwnd_, nullptr, 0, 0, client.right, client.bottom,
+               SWP_NOZORDER | SWP_NOACTIVATE);
+}
+
+void Win32Window::RaiseInEmbedParent() {
+  // Only when something is above: raising sends events of its own.
+  if (!hwnd_ || hidden_for_host_ui_ ||
+      GetWindow(embed_parent_, GW_CHILD) == hwnd_) {
+    return;
+  }
+  SetWindowPos(hwnd_, HWND_TOP, 0, 0, 0, 0,
+               SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW);
+}
+
+void Win32Window::SetHiddenForHostUI(bool hidden) {
+  hidden_for_host_ui_ = hidden;
+  if (!hwnd_) {
+    return;
+  }
+  if (hidden) {
+    ShowWindow(hwnd_, SW_HIDE);
+  } else {
+    ShowWindow(hwnd_, SW_SHOWNA);
+    RaiseInEmbedParent();
+  }
+}
+
+void CALLBACK Win32Window::EmbedParentEvent(HWINEVENTHOOK hook, DWORD event,
+                                            HWND hwnd, LONG id_object,
+                                            LONG id_child, DWORD event_thread,
+                                            DWORD event_time) {
+  Win32Window* window = embedded_window;
+  if (!window || id_object != OBJID_WINDOW || !hwnd ||
+      hwnd == window->hwnd_) {
+    return;
+  }
+  if (hwnd == window->embed_parent_) {
+    if (event == EVENT_OBJECT_LOCATIONCHANGE) {
+      window->FillEmbedParent();
+    }
+  } else if (GetParent(hwnd) == window->embed_parent_ &&
+             (event == EVENT_OBJECT_SHOW || event == EVENT_OBJECT_REORDER ||
+              event == EVENT_OBJECT_LOCATIONCHANGE)) {
+    // a sibling shown or moved in the stacking order, maybe above this one
+    window->RaiseInEmbedParent();
+  }
+}
 
 std::unique_ptr<Surface> Win32Window::CreateSurfaceImpl(
     Surface::TypeFlags allowed_types) {
