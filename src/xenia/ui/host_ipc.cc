@@ -389,7 +389,10 @@ void HostIpc::OnLine(std::string_view line) {
     return;
   }
   Message message;
-  for (const auto& member : document.GetObject()) {
+  // (MemberBegin, not GetObject: windows.h defines GetObject as a macro)
+  for (auto member_it = document.MemberBegin();
+       member_it != document.MemberEnd(); ++member_it) {
+    const auto& member = *member_it;
     std::string key(member.name.GetString(), member.name.GetStringLength());
     const auto& value = member.value;
     if (value.IsBool()) {

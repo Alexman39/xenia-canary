@@ -5379,13 +5379,13 @@ static const uint8_t xbox_dash_trophy_layer[] = {
 // the rings by user index (4: no player), then the sphere and trophy layers
 static const std::vector<std::pair<const uint8_t*, uint32_t>>
     xbox_dash_notification_icons = {
-        {xbox_dash_player_one_icon, sizeof(xbox_dash_player_one_icon)},
-        {xbox_dash_player_two_icon, sizeof(xbox_dash_player_two_icon)},
-        {xbox_dash_player_three_icon, sizeof(xbox_dash_player_three_icon)},
-        {xbox_dash_player_four_icon, sizeof(xbox_dash_player_four_icon)},
-        {xbox_dash_player_any_icon, sizeof(xbox_dash_player_any_icon)},
-        {xbox_dash_sphere_layer, sizeof(xbox_dash_sphere_layer)},
-        {xbox_dash_trophy_layer, sizeof(xbox_dash_trophy_layer)},
+        {xbox_dash_player_one_icon, uint32_t(sizeof(xbox_dash_player_one_icon))},
+        {xbox_dash_player_two_icon, uint32_t(sizeof(xbox_dash_player_two_icon))},
+        {xbox_dash_player_three_icon, uint32_t(sizeof(xbox_dash_player_three_icon))},
+        {xbox_dash_player_four_icon, uint32_t(sizeof(xbox_dash_player_four_icon))},
+        {xbox_dash_player_any_icon, uint32_t(sizeof(xbox_dash_player_any_icon))},
+        {xbox_dash_sphere_layer, uint32_t(sizeof(xbox_dash_sphere_layer))},
+        {xbox_dash_trophy_layer, uint32_t(sizeof(xbox_dash_trophy_layer))},
 };
 
 // where the layers sit in xbox_dash_notification_icons
